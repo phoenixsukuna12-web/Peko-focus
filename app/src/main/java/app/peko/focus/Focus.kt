@@ -1,7 +1,9 @@
+
 package app.peko.focus
 
 import android.app.AlarmManager
 import android.app.AppOpsManager
+import android.app.AutomaticZenRule
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.usage.UsageEvents
@@ -19,8 +21,10 @@ import android.service.notification.ZenPolicy
 class Focus(private val context: Context) {
 
     private val app = context.applicationContext
+
     private val notificationManager =
         app.getSystemService(NotificationManager::class.java)
+
     private val alarmManager =
         app.getSystemService(AlarmManager::class.java)
 
@@ -35,20 +39,20 @@ class Focus(private val context: Context) {
     private val actionAlarm =
         "app.peko.focus.PHASE_ALARM"
 
-    private fun save(session: Session) {
+    private fun save(value: Session) {
         prefs.edit()
-            .putLong("end", session.end)
-            .putLong("left", session.left)
-            .putInt("phaseIndex", session.phaseIndex)
+            .putLong("end", value.end)
+            .putLong("left", value.left)
+            .putInt("phaseIndex", value.phaseIndex)
             .putString(
                 "segs",
-                session.segs.joinToString(",") {
+                value.segs.joinToString(",") {
                     "${it.from}:${it.to}"
                 }
             )
             .putString(
                 "phases",
-                session.phases.joinToString(",") {
+                value.phases.joinToString(",") {
                     "${it.durationMs}:${it.isFocus}"
                 }
             )
@@ -61,26 +65,31 @@ class Focus(private val context: Context) {
                 .orEmpty()
                 .split(",")
                 .filter { it.isNotBlank() }
-                .mapNotNull {
-                    val p = it.split(":")
-                    if (p.size != 2) null
-                    else Seg(
-                        p[0].toLongOrNull() ?: return@mapNotNull null,
-                        p[1].toLongOrNull() ?: return@mapNotNull null
-                    )
+                .mapNotNull { value ->
+                    val parts = value.split(":")
+                    if (parts.size != 2) null
+                    else {
+                        val from = parts[0].toLongOrNull()
+                        val to = parts[1].toLongOrNull()
+                        if (from == null || to == null) null
+                        else Seg(from, to)
+                    }
                 }
 
             val phases = prefs.getString("phases", "")
                 .orEmpty()
                 .split(",")
                 .filter { it.isNotBlank() }
-                .mapNotNull {
-                    val p = it.split(":")
-                    if (p.size != 2) null
-                    else Phase(
-                        p[0].toLongOrNull() ?: return@mapNotNull null,
-                        p[1].toBooleanStrictOrNull() ?: return@mapNotNull null
-                    )
+                .mapNotNull { value ->
+                    val parts = value.split(":")
+                    if (parts.size != 2) null
+                    else {
+                        val duration = parts[0].toLongOrNull()
+                        val focus = parts[1].toBooleanStrictOrNull()
+
+                        if (duration == null || focus == null) null
+                        else Phase(duration, focus)
+                    }
                 }
 
             return Session(
@@ -101,6 +110,7 @@ class Focus(private val context: Context) {
 
     fun hasUsage(): Boolean {
         val ops = app.getSystemService(AppOpsManager::class.java)
+
         return ops.unsafeCheckOpNoThrow(
             AppOpsManager.OPSTR_GET_USAGE_STATS,
             Process.myUid(),
@@ -116,12 +126,14 @@ class Focus(private val context: Context) {
             .allowCalls(
                 if (prefs.getBoolean("calls", true))
                     ZenPolicy.PEOPLE_TYPE_STARRED
-                else ZenPolicy.PEOPLE_TYPE_NONE
+                else
+                    ZenPolicy.PEOPLE_TYPE_NONE
             )
             .allowMessages(
                 if (prefs.getBoolean("messages", true))
                     ZenPolicy.PEOPLE_TYPE_STARRED
-                else ZenPolicy.PEOPLE_TYPE_NONE
+                else
+                    ZenPolicy.PEOPLE_TYPE_NONE
             )
             .allowRepeatCallers(
                 prefs.getBoolean("repeat", true)
@@ -131,8 +143,8 @@ class Focus(private val context: Context) {
             .build()
     }
 
-    private fun createRule(): android.app.AutomaticZenRule {
-        return android.app.AutomaticZenRule(
+    private fun createRule(): AutomaticZenRule {
+        return AutomaticZenRule(
             "PEKO Focus",
             null,
             ComponentName(app, MainActivity::class.java),
@@ -147,13 +159,12 @@ class Focus(private val context: Context) {
         if (!hasDnd()) return
 
         if (Build.VERSION.SDK_INT < 35) {
-            // Older Android versions do not expose the same
-            // automatic-rule state API.
             notificationManager.setInterruptionFilter(
-                if (enabled)
+                if (enabled) {
                     NotificationManager.INTERRUPTION_FILTER_PRIORITY
-                else
+                } else {
                     NotificationManager.INTERRUPTION_FILTER_ALL
+                }
             )
             return
         }
@@ -179,7 +190,10 @@ class Focus(private val context: Context) {
                 id!!,
                 createRule()
             )
-            prefs.edit().putBoolean("dirty", false).apply()
+
+            prefs.edit()
+                .putBoolean("dirty", false)
+                .apply()
         }
 
         notificationManager.setAutomaticZenRuleState(
@@ -209,7 +223,11 @@ class Focus(private val context: Context) {
     fun start(schedule: List<Phase>) {
         require(schedule.isNotEmpty())
         require(schedule.size <= 100)
-        require(schedule.all { it.durationMs in 1_000L..86_400_000L })
+        require(
+            schedule.all {
+                it.durationMs in 1_000L..86_400_000L
+            }
+        )
 
         if (!hasDnd()) return
 
@@ -219,20 +237,28 @@ class Focus(private val context: Context) {
                 schedule
             )
         )
+
         sync()
     }
 
     fun run(ms: Long) {
         if (ms <= 0L) return
 
-        start(listOf(Phase(ms, true)))
+        start(
+            listOf(
+                Phase(ms, true)
+            )
+        )
     }
 
     fun pause() {
         val current = session
         if (!current.running) return
 
-        save(current.pause(System.currentTimeMillis()))
+        save(
+            current.pause(System.currentTimeMillis())
+        )
+
         sync()
     }
 
@@ -240,7 +266,10 @@ class Focus(private val context: Context) {
         val current = session
         if (!current.paused) return
 
-        save(current.resume(System.currentTimeMillis()))
+        save(
+            current.resume(System.currentTimeMillis())
+        )
+
         sync()
     }
 
@@ -248,28 +277,31 @@ class Focus(private val context: Context) {
         val current = session
         if (!current.running) return
 
-        save(current.skip(System.currentTimeMillis()))
+        save(
+            current.skip(System.currentTimeMillis())
+        )
+
         sync()
     }
 
     fun end() {
-        save(session.finish(System.currentTimeMillis()))
+        save(
+            session.finish(System.currentTimeMillis())
+        )
+
         sync()
     }
 
-    /**
-     * Processes every elapsed phase, including phases that passed
-     * while Android was asleep or the app was not running.
-     */
     @Synchronized
     fun sync() {
         var current = session
-        var now = System.currentTimeMillis()
+        val now = System.currentTimeMillis()
 
         if (current.running) {
             var safety = 0
 
-            while (current.running &&
+            while (
+                current.running &&
                 current.end <= now &&
                 safety++ < 100
             ) {
@@ -281,25 +313,24 @@ class Focus(private val context: Context) {
 
         alarmManager.cancel(alarmIntent())
 
-        val active = current.running &&
+        val focusActive =
+            current.running &&
             current.activePhase?.isFocus == true
 
-        setDnd(active)
+        setDnd(focusActive)
 
         if (!current.running) return
-
-        val trigger = current.end
 
         if (hasExact()) {
             alarmManager.setExactAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP,
-                trigger,
+                current.end,
                 alarmIntent()
             )
         } else {
             alarmManager.setAndAllowWhileIdle(
                 AlarmManager.RTC_WAKEUP,
-                trigger,
+                current.end,
                 alarmIntent()
             )
         }
@@ -318,6 +349,34 @@ class Focus(private val context: Context) {
         }
     }
 
+    // Compatibility with the existing MainActivity.kt.
+    fun dndStatus(): String {
+        if (!hasDnd()) return "no access"
+
+        if (Build.VERSION.SDK_INT < 35) {
+            return if (session.running && session.isFocus) {
+                "requested on"
+            } else {
+                "off"
+            }
+        }
+
+        val id = prefs.getString("rule", null)
+            ?: return "not created yet"
+
+        val rule = notificationManager.getAutomaticZenRule(id)
+            ?: return "not created yet"
+
+        if (!rule.isEnabled) {
+            return "disabled in Android settings"
+        }
+
+        return if (
+            notificationManager.getAutomaticZenRuleState(id) ==
+            Condition.STATE_TRUE
+        ) "ACTIVE" else "off"
+    }
+
     fun report(): Map<String, Long> {
         if (!hasUsage()) return emptyMap()
 
@@ -329,13 +388,17 @@ class Focus(private val context: Context) {
 
         val query = app.getSystemService(
             UsageStatsManager::class.java
-        ).queryEvents(first.from - 21_600_000L, now)
+        ).queryEvents(
+            first.from - 21_600_000L,
+            now
+        )
 
         val event = UsageEvents.Event()
         val events = mutableListOf<Ev>()
 
         while (query.hasNextEvent()) {
             query.getNextEvent(event)
+
             events.add(
                 Ev(
                     event.timeStamp,
@@ -373,3 +436,4 @@ class FocusBootReceiver : BroadcastReceiver() {
         Focus(context).sync()
     }
 }
+
