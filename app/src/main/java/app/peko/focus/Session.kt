@@ -1,131 +1,190 @@
 
 package app.peko.focus
 
-import org.junit.Assert.*
-import org.junit.Test
-
-class SessionTest {
-
-    @Test
-    fun startCreatesFirstFocusPhase() {
-        val schedule = listOf(
-            Phase(25 * 60_000L, true),
-            Phase(5 * 60_000L, false)
-        )
-
-        val session = Session().start(1000L, schedule)
-
-        assertTrue(session.running)
-        assertTrue(session.isFocus)
-        assertEquals(1000L + 25 * 60_000L, session.end)
-        assertEquals(0, session.phaseIndex)
-        assertEquals(1, session.segs.size)
-    }
-
-    @Test
-    fun pauseAndResumePreserveRemainingTime() {
-        val session = Session().start(
-            1000L,
-            listOf(Phase(60_000L, true))
-        )
-
-        val paused = session.pause(11_000L)
-
-        assertFalse(paused.running)
-        assertTrue(paused.paused)
-        assertEquals(50_000L, paused.left)
-
-        val resumed = paused.resume(20_000L)
-
-        assertTrue(resumed.running)
-        assertFalse(resumed.paused)
-        assertEquals(70_000L, resumed.end)
-    }
-
-    @Test
-    fun focusAutomaticallyAdvancesToBreak() {
-        val schedule = listOf(
-            Phase(25_000L, true),
-            Phase(5_000L, false),
-            Phase(25_000L, true)
-        )
-
-        val session = Session().start(1000L, schedule)
-        val next = session.advance(26_000L)
-
-        assertTrue(next.running)
-        assertFalse(next.isFocus)
-        assertEquals(1, next.phaseIndex)
-        assertEquals(31_000L, next.end)
-        assertEquals(1, next.segs.size)
-    }
-
-    @Test
-    fun breakAutomaticallyAdvancesToFocus() {
-        val schedule = listOf(
-            Phase(25_000L, true),
-            Phase(5_000L, false),
-            Phase(25_000L, true)
-        )
-
-        val first = Session().start(1000L, schedule)
-        val second = first.advance(26_000L)
-        val third = second.advance(31_000L)
-
-        assertTrue(third.running)
-        assertTrue(third.isFocus)
-        assertEquals(2, third.phaseIndex)
-        assertEquals(56_000L, third.end)
-        assertEquals(2, third.segs.size)
-    }
-
-    @Test
-    fun finalPhaseCompletesSession() {
-        val session = Session().start(
-            1000L,
-            listOf(Phase(10_000L, true))
-        )
-
-        val completed = session.advance(11_000L)
-
-        assertFalse(completed.running)
-        assertFalse(completed.paused)
-        assertTrue(completed.completed)
-        assertEquals(1, completed.phaseIndex)
-    }
-
-    @Test
-    fun skipMovesToNextPhase() {
-        val session = Session().start(
-            1000L,
-            listOf(
-                Phase(25_000L, true),
-                Phase(5_000L, false)
-            )
-        )
-
-        val skipped = session.skip(5000L)
-
-        assertTrue(skipped.running)
-        assertFalse(skipped.isFocus)
-        assertEquals(1, skipped.phaseIndex)
-        assertEquals(31_000L, skipped.end)
-    }
-
-    @Test
-    fun finishStopsSession() {
-        val session = Session().start(
-            1000L,
-            listOf(Phase(60_000L, true))
-        )
-
-        val finished = session.finish(11_000L)
-
-        assertFalse(finished.running)
-        assertFalse(finished.paused)
-        assertEquals(0L, finished.end)
-        assertEquals(0L, finished.left)
-        assertEquals(11_000L, finished.segs.first().to)
+data class Phase(
+    val durationMs: Long,
+    val isFocus: Boolean
+) {
+    init {
+        require(durationMs > 0L)
     }
 }
 
+data class Seg(
+    val from: Long,
+    val to: Long = 0L
+)
+
+data class Session(
+    val end: Long = 0L,
+    val left: Long = 0L,
+    val segs: List<Seg> = emptyList(),
+    val phases: List<Phase> = emptyList(),
+    val phaseIndex: Int = 0
+) {
+    val running: Boolean
+        get() = end > 0L
+
+    val paused: Boolean
+        get() = left > 0L
+
+    val activePhase: Phase?
+        get() = phases.getOrNull(phaseIndex)
+
+    val isFocus: Boolean
+        get() = activePhase?.isFocus == true
+
+    val completed: Boolean
+        get() = phases.isNotEmpty() && phaseIndex >= phases.size
+
+    private fun closeSegments(at: Long): List<Seg> =
+        segs.map {
+            if (it.to == 0L) it.copy(to = at) else it
+        }
+
+    fun start(now: Long, schedule: List<Phase>): Session {
+        require(schedule.isNotEmpty())
+
+        return Session(
+            end = now + schedule.first().durationMs,
+            left = 0L,
+            segs = if (schedule.first().isFocus) {
+                listOf(Seg(now))
+            } else {
+                emptyList()
+            },
+            phases = schedule,
+            phaseIndex = 0
+        )
+    }
+
+    fun pause(now: Long): Session {
+        if (!running || now >= end) return this
+
+        return copy(
+            end = 0L,
+            left = end - now,
+            segs = if (isFocus) closeSegments(now) else segs
+        )
+    }
+
+    fun resume(now: Long): Session {
+        if (!paused || activePhase == null) return this
+
+        return copy(
+            end = now + left,
+            left = 0L,
+            segs = if (isFocus) segs + Seg(now) else segs
+        )
+    }
+
+    fun advance(now: Long): Session {
+        if (!running || now < end) return this
+
+        val nextIndex = phaseIndex + 1
+        val closed = if (isFocus) closeSegments(end) else segs
+
+        if (nextIndex >= phases.size) {
+            return copy(
+                end = 0L,
+                left = 0L,
+                segs = closed,
+                phaseIndex = phases.size
+            )
+        }
+
+        val next = phases[nextIndex]
+
+        return copy(
+            end = end + next.durationMs,
+            left = 0L,
+            segs = if (next.isFocus) {
+                closed + Seg(end)
+            } else {
+                closed
+            },
+            phaseIndex = nextIndex
+        )
+    }
+
+    fun skip(now: Long): Session {
+        if (!running) return this
+        return advance(end)
+    }
+
+    fun finish(now: Long): Session {
+        return copy(
+            end = 0L,
+            left = 0L,
+            segs = if (running && isFocus) {
+                closeSegments(minOf(now, end))
+            } else {
+                segs
+            }
+        )
+    }
+}
+
+data class Ev(
+    val time: Long,
+    val pkg: String,
+    val cls: String,
+    val type: Int
+)
+
+fun usage(
+    events: List<Ev>,
+    segs: List<Seg>,
+    now: Long
+): Map<String, Long> {
+    val totals = mutableMapOf<String, Long>()
+    val starts = mutableMapOf<String, Long>()
+    val activities = mutableMapOf<String, MutableSet<String>>()
+
+    fun close(pkg: String, at: Long) {
+        val from = starts.remove(pkg) ?: return
+        activities.remove(pkg)
+
+        val duration = segs.sumOf { segment ->
+            val to = if (segment.to == 0L) now else segment.to
+            maxOf(
+                0L,
+                minOf(at, to) - maxOf(from, segment.from)
+            )
+        }
+
+        if (duration > 0L) {
+            totals[pkg] = (totals[pkg] ?: 0L) + duration
+        }
+    }
+
+    for (event in events) {
+        when (event.type) {
+            1 -> {
+                starts.putIfAbsent(event.pkg, event.time)
+                activities.getOrPut(event.pkg) { mutableSetOf() }
+                    .add(event.cls)
+            }
+
+            2, 23 -> {
+                activities[event.pkg]?.remove(event.cls)
+
+                if (activities[event.pkg]?.isEmpty() == true) {
+                    close(event.pkg, event.time)
+                }
+            }
+
+            16, 26 -> {
+                starts.keys.toList().forEach {
+                    close(it, event.time)
+                }
+            }
+        }
+    }
+
+    starts.keys.toList().forEach {
+        close(it, now)
+    }
+
+    return totals
+}
